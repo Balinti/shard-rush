@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Shard Rush - Free HTML5 Game</title>
+<meta name="description" content="Play Shard Rush - Tap to keep a tumbling polygon airborne while hexagonal obstacles fracture into cascading deadly fragments.">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta property="og:title" content="Shard Rush - Free HTML5 Game">
+<meta property="og:description" content="Tap to fire shard bursts, trigger chain reactions, and become the Fracture King!">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://balinti.github.io/shard-rush/">
+<meta name="theme-color" content="#0a0015">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#0a0015;display:flex;justify-content:center;align-items:center;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif}
+#wrap{position:relative;width:100%;max-width:420px;height:100%;max-height:750px}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+// ─── PRNG ───────────────────────────────────────────────────────────────────
+function mulberry32(a){
+  return function(){
+    a|=0;a=a+0x6D2B79F5|0;
+    let t=Math.imul(a^a>>>15,1|a);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return((t^t>>>14)>>>0)/4294967296;
+  };
+}
+
+// ─── CANVAS SETUP ───────────────────────────────────────────────────────────
+const wrap=document.getElementById('wrap');
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+let W,H,DPR,cx,cy;
+
+function resize(){
+  const r=wrap.getBoundingClientRect();
+  W=r.width; H=r.height;
+  DPR=window.devicePixelRatio||1;
+  canvas.width=W*DPR; canvas.height=H*DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  cx=W/2; cy=H/2;
+}
+resize();
+window.addEventListener('resize',resize);
+
+// ─── GAME STATE ─────────────────────────────────────────────────────────────
+let state='start'; // start | playing | gameover
+let score,bestScore,hearts,wave,waveTimer,comboMult,comboTimer;
+let hitStopFrames,slowMoTimer,hue;
+let primaryShards,hexes,particles,floatingTexts,stars;
+let crystalPulse,crystalPulseDir;
+let shakeTimer,shakeAmt;
+let redFlashTimer;
+
+// load best
+try{ bestScore=parseInt(localStorage.getItem('sr_best')||'0'); }catch(e){ bestScore=0; }
+
+// ─── STAR FIELD ─────────────────────────────────────────────────────────────
+function initStars(){
+  stars=[];
+  const rng=mulberry32(42);
+  const layers=[{n:60,speed:4,r:1},{n:40,speed:8,r:1.5},{n:20,speed:14,r:2}];
+  layers.forEach(l=>{
+    for(let i=0;i<l.n;i++){
+      stars.push({x:rng()*420,y:rng()*750,r:l.r*(0.5+rng()*0.5),speed:l.speed,bright:rng()});
+    }
+  });
+}
+initStars();
+
+function updateStars(dt){
+  for(const s of stars){
+    s.y+=s.speed*dt;
+    if(s.y>H+4) s.y=-4;
+  }
+}
+
+function drawStars(){
+  for(const s of stars){
+    const a=0.3+s.bright*0.6;
+    ctx.save();
+    ctx.globalAlpha=a;
+    ctx.fillStyle=`hsl(${200+s.bright*60},80%,90%)`;
+    ctx.beginPath(); ctx.arc(s.x,s.y,s.r,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ─── SHAPES ─────────────────────────────────────────────────────────────────
+function hexPath(x,y,r){
+  ctx.beginPath();
+  for(let i=0;i<6;i++){
+    const a=Math.PI/180*(60*i-30);
+    i===0?ctx.moveTo(x+r*Math.cos(a),y+r*Math.sin(a)):ctx.lineTo(x+r*Math.cos(a),y+r*Math.sin(a));
+  }
+  ctx.closePath();
+}
+
+function drawCrystal(pulse){
+  const size=28+pulse*4;
+  ctx.save();
+  ctx.translate(cx,cy);
+  // outer glow
+  const g=ctx.createRadialGradient(0,0,size*0.3,0,0,size*2.5);
+  g.addColorStop(0,`hsla(200,100%,80%,${0.15+pulse*0.1})`);
+  g.addColorStop(1,'hsla(200,100%,80%,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(0,0,size*2.5,0,Math.PI*2); ctx.fill();
+  // 4-pointed diamond star
+  ctx.rotate(Math.PI/4);
+  const pts=[[0,-size*1.6],[size*0.55,-size*0.55],[0,0],
+             [size*0.55,-size*0.55],[size*1.6,0],[size*0.55,size*0.55],
+             [0,0],[size*0.55,size*0.55],[0,size*1.6],
+             [-size*0.55,size*0.55],[0,0],
+             [-size*0.55,size*0.55],[-size*1.6,0],[-size*0.55,-size*0.55],
+             [0,0],[-size*0.55,-size*0.55],[0,-size*1.6]];
+  ctx.beginPath();
+  ctx.moveTo(0,-size*1.6);
+  ctx.lineTo(size*0.55,-size*0.55);
+  ctx.lineTo(size*1.6,0);
+  ctx.lineTo(size*0.55,size*0.55);
+  ctx.lineTo(0,size*1.6);
+  ctx.lineTo(-size*0.55,size*0.55);
+  ctx.lineTo(-size*1.6,0);
+  ctx.lineTo(-size*0.55,-size*0.55);
+  ctx.closePath();
+  const fill=ctx.createLinearGradient(-size,0,size,0);
+  fill.addColorStop(0,`hsl(190,100%,70%)`);
+  fill.addColorStop(0.5,`hsl(210,100%,90%)`);
+  fill.addColorStop(1,`hsl(240,100%,70%)`);
+  ctx.fillStyle=fill; ctx.fill();
+  ctx.strokeStyle=`hsla(200,100%,95%,0.8)`; ctx.lineWidth=1.5; ctx.stroke();
+  ctx.restore();
+}
+
+function drawHex(h){
+  ctx.save();
+  ctx.translate(h.x,h.y);
+  ctx.rotate(h.rot);
+  const r=h.radius;
+  if(h.type==='gold'){
+    // glow
+    const g=ctx.createRadialGradient(0,0,r*0.3,0,0,r*1.8);
+    g.addColorStop(0,`hsla(45,100%,60%,0.25)`);
+    g.addColorStop(1,'hsla(45,100%,60%,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(0,0,r*1.8,0,Math.PI*2); ctx.fill();
+    hexPath(0,0,r);
+    const gf=ctx.createRadialGradient(0,0,0,0,r,r);
+    gf.addColorStop(0,'hsl(55,100%,75%)');
+    gf.addColorStop(1,'hsl(35,100%,50%)');
+    ctx.fillStyle=gf; ctx.fill();
+    ctx.strokeStyle='hsl(50,100%,80%)'; ctx.lineWidth=1.5; ctx.stroke();
+  } else {
+    // red / armored
+    if(h.armored&&h.hits===1){
+      // cracked look
+      hexPath(0,0,r);
+      ctx.fillStyle='hsl(0,80%,45%)'; ctx.fill();
+      ctx.strokeStyle='hsl(0,100%,70%)'; ctx.lineWidth=2; ctx.stroke();
+      // crack lines
+      ctx.strokeStyle='hsla(0,0%,100%,0.5)'; ctx.lineWidth=1;
+      for(let i=0;i<4;i++){
+        const a=Math.PI*2/4*i;
+        ctx.beginPath();
+        ctx.moveTo(0,0);
+        ctx.lineTo(r*Math.cos(a)*0.8,r*Math.sin(a)*0.8);
+        ctx.stroke();
+      }
+    } else {
+      const g2=ctx.createRadialGradient(0,0,r*0.2,0,0,r*1.5);
+      g2.addColorStop(0,'hsla(0,90%,60%,0.2)');
+      g2.addColorStop(1,'hsla(0,90%,60%,0)');
+      ctx.fillStyle=g2; ctx.beginPath(); ctx.arc(0,0,r*1.5,0,Math.PI*2); ctx.fill();
+      hexPath(0,0,r);
+      const rf=ctx.createRadialGradient(0,0,0,0,r,r);
+      rf.addColorStop(0,'hsl(0,80%,60%)');
+      rf.addColorStop(1,'hsl(350,90%,35%)');
+      ctx.fillStyle=rf; ctx.fill();
+      ctx.strokeStyle='hsl(0,100%,70%)'; ctx.lineWidth=1.5; ctx.stroke();
+      // pre-crack lines
+      ctx.strokeStyle='hsla(0,0%,0%,0.4)'; ctx.lineWidth=0.8;
+      for(let i=0;i<3;i++){
+        const a=Math.PI/3*i;
+        ctx.beginPath();
+        ctx.moveTo(-r*Math.cos(a)*0.3,-r*Math.sin(a)*0.3);
+        ctx.lineTo(r*Math.cos(a)*0.7,r*Math.sin(a)*0.7);
+        ctx.stroke();
+      }
+    }
+    // wobble highlight
+    if(h.wobble>0){
+      ctx.strokeStyle=`hsla(30,100%,70%,${h.wobble})`; ctx.lineWidth=2;
+      hexPath(0,0,r+2); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawShard(s){
+  ctx.save();
+  ctx.globalAlpha=s.alpha;
+  ctx.translate(s.x,s.y);
+  ctx.rotate(s.angle);
+  // thin elongated triangle
+  const len=s.len*(0.5+s.alpha*0.5);
+  const w=3;
+  ctx.beginPath();
+  ctx.moveTo(0,-len);
+  ctx.lineTo(w,len*0.3);
+  ctx.lineTo(-w,len*0.3);
+  ctx.closePath();
+  const gf=ctx.createLinearGradient(0,-len,0,len*0.3);
+  gf.addColorStop(0,`hsl(${s.hue},100%,90%)`);
+  gf.addColorStop(1,`hsl(${s.hue},80%,50%)`);
+  ctx.fillStyle=gf; ctx.fill();
+  ctx.restore();
+}
+
+// ─── PARTICLES ──────────────────────────────────────────────────────────────
+function spawnParticles(x,y,count,hue1,hue2,speed){
+  for(let i=0;i<count;i++){
+    const a=Math.random()*Math.PI*2;
+    const v=(0.3+Math.random()*0.7)*speed;
+    particles.push({
+      x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,
+      r:2+Math.random()*3,
+      hue:hue1+Math.random()*(hue2-hue1),
+      alpha:1,life:0.4+Math.random()*0.4
+    });
+  }
+}
+
+function spawnRingFlash(x,y,r,hue){
+  particles.push({type:'ring',x,y,r0:r,r1:r+40,hue,alpha:0.8,life:0.35,age:0});
+}
+
+function spawnFloatingText(x,y,text,hue){
+  floatingTexts.push({x,y,text,hue,alpha:1,vy:-60,life:1.0});
+}
+
+// ─── INIT GAME ───────────────────────────────────────────────────────────────
+function initGame(){
+  score=0; hearts=3; wave=0; waveTimer=0;
+  comboMult=1; comboTimer=0;
+  hitStopFrames=0; slowMoTimer=0;
+  shakeTimer=0; shakeAmt=0;
+  redFlashTimer=0;
+  hue=200;
+  crystalPulse=0; crystalPulseDir=1;
+  primaryShards=[]; hexes=[]; particles=[]; floatingTexts=[];
+  spawnWave(0);
+}
+
+// ─── WAVE SPAWNING ───────────────────────────────────────────────────────────
+function spawnWave(waveNum){
+  const rng=mulberry32(waveNum*7919+1337);
+  // more hexes each wave, more red ratio
+  const count=4+waveNum*2;
+  const redRatio=Math.min(0.7,0.3+waveNum*0.06);
+  const speed=40+waveNum*8;
+  for(let i=0;i<count;i++){
+    const isRed=rng()<redRatio;
+    spawnHex(rng,isRed,speed,waveNum);
+  }
+}
+
+function spawnHex(rng,isRed,baseSpeed,waveNum){
+  // spawn from random edge
+  const edge=Math.floor(rng()*4);
+  let x,y;
+  const margin=30;
+  if(edge===0){ x=rng()*W; y=-margin; }
+  else if(edge===1){ x=W+margin; y=rng()*H; }
+  else if(edge===2){ x=rng()*W; y=H+margin; }
+  else { x=-margin; y=rng()*H; }
+
+  // aim toward crystal area (with some spread)
+  const spread=(rng()-0.5)*120;
+  const dx=cx+spread-x;
+  const dy=cy+spread-y;
+  const dist=Math.sqrt(dx*dx+dy*dy);
+  const spd=baseSpeed*(0.7+rng()*0.6);
+  const armored=isRed&&waveNum>=5&&rng()<0.3;
+
+  hexes.push({
+    x,y,
+    vx:dx/dist*spd,
+    vy:dy/dist*spd,
+    type:isRed?'red':'gold',
+    radius:16+rng()*8,
+    rot:rng()*Math.PI*2,
+    rotSpeed:(rng()-0.5)*2,
+    hits:0,
+    armored,
+    wobble:0,
+    alpha:1,
+    dying:false,dyingTimer:0
+  });
+}
+
+// ─── BURST ──────────────────────────────────────────────────────────────────
+function fireBurst(){
+  const count=8;
+  for(let i=0;i<count;i++){
+    const a=Math.PI*2/count*i;
+    const h=hue+i*(360/count);
+    primaryShards.push({
+      x:cx,y:cy,
+      angle:a,
+      vx:Math.cos(a)*420,
+      vy:Math.sin(a)*420,
+      len:22,
+      hue:h%360,
+      alpha:1,
+      depth:0
+    });
+  }
+  // burst particles at crystal
+  spawnParticles(cx,cy,12,190,260,80);
+}
+
+function fireChainShards(x,y,depth){
+  const count=6;
+  for(let i=0;i<count;i++){
+    const a=Math.PI*2/count*i+(Math.random()*0.3);
+    primaryShards.push({
+      x,y,
+      angle:a,
+      vx:Math.cos(a)*300,
+      vy:Math.sin(a)*300,
+      len:16,
+      hue:(45+Math.random()*30)%360,
+      alpha:1,
+      depth
+    });
+  }
+}
+
+// ─── UPDATE ──────────────────────────────────────────────────────────────────
+let last=0;
+function update(ts){
+  let raw=Math.min((ts-last)/1000,0.05);
+  last=ts;
+
+  if(state!=='playing') return;
+
+  // hit stop
+  if(hitStopFrames>0){ hitStopFrames--; return; }
+
+  // time scale
+  let dt=raw;
+  if(slowMoTimer>0){ dt*=0.6; slowMoTimer-=raw; }
+
+  // crystal pulse
+  crystalPulse+=crystalPulseDir*dt*1.2;
+  if(crystalPulse>=1){ crystalPulseDir=-1; }
+  if(crystalPulse<=0){ crystalPulseDir=1; }
+
+  hue=(hue+10*dt)%360;
+
+  // wave timer
+  waveTimer+=dt;
+  if(waveTimer>10){
+    waveTimer=0;
+    wave++;
+    spawnWave(wave);
+  }
+
+  // combo decay
+  if(comboMult>1){
+    comboTimer-=dt;
+    if(comboTimer<=0){ comboMult=1; comboTimer=0; }
+  }
+
+  // shake
+  if(shakeTimer>0) shakeTimer-=dt;
+  if(redFlashTimer>0) redFlashTimer-=dt;
+
+  // update stars
+  updateStars(dt);
+
+  // update shards
+  for(let i=primaryShards.length-1;i>=0;i--){
+    const s=primaryShards[i];
+    s.x+=s.vx*dt;
+    s.y+=s.vy*dt;
+    s.alpha-=dt*1.2;
+    // off screen or faded
+    if(s.alpha<=0||s.x<-60||s.x>W+60||s.y<-60||s.y>H+60){
+      primaryShards.splice(i,1); continue;
+    }
+    // check hex collisions
+    let hit=false;
+    for(let j=hexes.length-1;j>=0;j--){
+      const h=hexes[j];
+      if(h.dying) continue;
+      const dx=s.x-h.x, dy=s.y-h.y;
+      const dist=Math.sqrt(dx*dx+dy*dy);
+      if(dist<h.radius+8){
+        hit=true;
+        if(h.type==='gold'){
+          killHex(h,j,'gold',s.depth);
+        } else {
+          // red
+          if(h.armored&&h.hits===0){
+            h.hits=1;
+            spawnParticles(h.x,h.y,6,0,30,80);
+            // flash white
+            hitStopFrames=3;
+          } else {
+            killHex(h,j,'red',s.depth);
+          }
+        }
+        primaryShards.splice(i,1);
+        break;
+      }
+      // near miss
+      if(h.type==='red'&&dist<h.radius+20&&dist>=h.radius+8){
+        h.wobble=0.8;
+      }
+    }
+  }
+
+  // update hexes
+  for(let i=hexes.length-1;i>=0;i--){
+    const h=hexes[i];
+    if(h.dying){
+      h.dyingTimer-=dt;
+      h.alpha=Math.max(0,h.dyingTimer/0.3);
+      if(h.dyingTimer<=0){ hexes.splice(i,1); }
+      continue;
+    }
+    h.x+=h.vx*dt;
+    h.y+=h.vy*dt;
+    h.rot+=h.rotSpeed*dt;
+    if(h.wobble>0) h.wobble-=dt*3;
+
+    // crystal collision (red only)
+    if(h.type==='red'){
+      const dx=h.x-cx, dy=h.y-cy;
+      const dist=Math.sqrt(dx*dx+dy*dy);
+      if(dist<h.radius+26){
+        hearts--;
+        h.dying=true; h.dyingTimer=0.3;
+        redFlashTimer=0.2;
+        spawnParticles(h.x,h.y,15,350,30,100);
+        if(hearts<=0){ triggerGameOver(); return; }
+        continue;
+      }
+    }
+
+    // despawn if way off screen
+    if(h.x<-200||h.x>W+200||h.y<-200||h.y>H+200){
+      hexes.splice(i,1);
+    }
+  }
+
+  // particles
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    if(p.type==='ring'){
+      p.age+=dt;
+      p.alpha=Math.max(0,0.8*(1-p.age/p.life));
+      if(p.age>=p.life){ particles.splice(i,1); }
+      continue;
+    }
+    p.x+=p.vx*dt; p.y+=p.vy*dt;
+    p.vy+=80*dt; // gravity
+    p.alpha-=dt/p.life;
+    p.r*=0.97;
+    if(p.alpha<=0){ particles.splice(i,1); }
+  }
+
+  // floating texts
+  for(let i=floatingTexts.length-1;i>=0;i--){
+    const ft=floatingTexts[i];
+    ft.y+=ft.vy*dt;
+    ft.alpha-=dt/ft.life;
+    if(ft.alpha<=0){ floatingTexts.splice(i,1); }
+  }
+}
+
+function killHex(h,idx,type,depth){
+  h.dying=true; h.dyingTimer=0.3;
+  const nd=depth+1;
+
+  if(type==='gold'){
+    score+=5;
+    spawnRingFlash(h.x,h.y,h.radius,'45');
+    spawnParticles(h.x,h.y,12,30,60,120);
+    fireChainShards(h.x,h.y,nd);
+    comboMult=Math.min(6,comboMult);
+    comboTimer=3;
+    hitStopFrames=3;
+    if(nd>2 && slowMoTimer<=0) slowMoTimer=2;
+    spawnFloatingText(h.x,h.y-10,`+5`,45);
+  } else {
+    const pts=10*Math.max(1,depth===0?comboMult:comboMult*depth);
+    score+=pts;
+    spawnParticles(h.x,h.y,18,350,15,110);
+    redFlashTimer=0.05;
+    comboMult=Math.min(6,comboMult+1);
+    comboTimer=3;
+    spawnFloatingText(h.x,h.y-10,`+${pts}${comboMult>1?` ×${comboMult}`:''}`,0);
+  }
+}
+
+function triggerGameOver(){
+  state='gameover';
+  shakeTimer=0.3; shakeAmt=12;
+  if(score>bestScore){
+    bestScore=score;
+    try{ localStorage.setItem('sr_best',bestScore); }catch(e){}
+  }
+}
+
+// ─── DRAW ────────────────────────────────────────────────────────────────────
+function draw(){
+  ctx.clearRect(0,0,W,H);
+
+  // bg gradient
+  const bg=ctx.createRadialGradient(cx,cy,0,cx,cy,Math.max(W,H));
+  bg.addColorStop(0,'#0d0025');
+  bg.addColorStop(1,'#050010');
+  ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+
+  drawStars();
+
+  if(state==='start'){
+    drawStartScreen();
+    return;
+  }
+
+  // shake transform
+  let sx=0,sy=0;
+  if(shakeTimer>0){
+    sx=(Math.random()-0.5)*shakeAmt*2;
+    sy=(Math.random()-0.5)*shakeAmt*2;
+  }
+  ctx.save();
+  ctx.translate(sx,sy);
+
+  // particles (rings under hexes)
+  for(const p of particles){
+    if(p.type==='ring'){
+      const t=p.age/p.life;
+      const r=p.r0+(p.r1-p.r0)*t;
+      ctx.save();
+      ctx.globalAlpha=p.alpha;
+      ctx.strokeStyle=`hsl(${p.hue},100%,70%)`;
+      ctx.lineWidth=3*(1-t);
+      ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // hexes
+  for(const h of hexes){
+    ctx.save();
+    ctx.globalAlpha=h.alpha;
+    drawHex(h);
+    ctx.restore();
+  }
+
+  // shards
+  for(const s of primaryShards) drawShard(s);
+
+  // particles (dots over hexes)
+  for(const p of particles){
+    if(p.type==='ring') continue;
+    ctx.save();
+    ctx.globalAlpha=Math.max(0,p.alpha);
+    ctx.fillStyle=`hsl(${p.hue},90%,70%)`;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+
+  // crystal
+  drawCrystal(crystalPulse);
+
+  // floating texts
+  for(const ft of floatingTexts){
+    ctx.save();
+    ctx.globalAlpha=ft.alpha;
+    ctx.font='bold 16px system-ui';
+    ctx.textAlign='center';
+    ctx.shadowColor=`hsl(${ft.hue},100%,60%)`;
+    ctx.shadowBlur=8;
+    ctx.fillStyle=`hsl(${ft.hue},100%,85%)`;
+    ctx.fillText(ft.text,ft.x,ft.y);
+    ctx.restore();
+  }
+
+  // red flash overlay
+  if(redFlashTimer>0){
+    ctx.save();
+    ctx.globalAlpha=Math.min(0.25,redFlashTimer*2);
+    ctx.fillStyle='#ff0000';
+    ctx.fillRect(-10,-10,W+20,H+20);
+    ctx.restore();
+  }
+
+  // slow mo vignette
+  if(slowMoTimer>0){
+    const sv=ctx.createRadialGradient(cx,cy,W*0.2,cx,cy,W*0.8);
+    sv.addColorStop(0,'rgba(0,0,0,0)');
+    sv.addColorStop(1,'rgba(80,0,120,0.3)');
+    ctx.fillStyle=sv; ctx.fillRect(0,0,W,H);
+  }
+
+  ctx.restore(); // end shake
+
+  // HUD
+  drawHUD();
+
+  if(state==='gameover') drawGameOver();
+}
+
+function drawHUD(){
+  // score
+  ctx.save();
+  ctx.textAlign='center';
+  ctx.font='bold 28px system-ui';
+  ctx.fillStyle='white';
+  ctx.shadowColor='rgba(100,200,255,0.8)';
+  ctx.shadowBlur=10;
+  ctx.fillText(score,cx,38);
+  ctx.restore();
+
+  // combo
+  if(comboMult>1){
+    ctx.save();
+    ctx.textAlign='center';
+    ctx.font=`bold ${14+comboMult}px system-ui`;
+    ctx.fillStyle=`hsl(${50+comboMult*10},100%,65%)`;
+    ctx.shadowColor=ctx.fillStyle; ctx.shadowBlur=8;
+    ctx.fillText(`×${comboMult} COMBO`,cx,58);
+    ctx.restore();
+  }
+
+  // hearts (diamond style)
+  for(let i=0;i<3;i++){
+    const x=18+i*26, y=22;
+    const active=i<hearts;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.rotate(Math.PI/4);
+    const hw=9;
+    ctx.beginPath();
+    ctx.rect(-hw/2,-hw/2,hw,hw);
+    ctx.fillStyle=active?'hsl(190,100%,65%)':'rgba(255,255,255,0.15)';
+    ctx.shadowColor=active?'hsl(190,100%,65%)':'transparent';
+    ctx.shadowBlur=active?8:0;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // wave indicator
+  ctx.save();
+  ctx.textAlign='right';
+  ctx.font='12px system-ui';
+  ctx.fillStyle='rgba(255,255,255,0.5)';
+  ctx.fillText(`WAVE ${wave+1}`,W-12,38);
+  ctx.restore();
+}
+
+function drawStartScreen(){
+  ctx.save();
+  // title
+  ctx.textAlign='center';
+  const t=Date.now()/1000;
+  const pulse=Math.sin(t*1.5)*0.5+0.5;
+
+  ctx.font='bold 48px system-ui';
+  ctx.fillStyle='white';
+  ctx.shadowColor=`hsl(${200+pulse*40},100%,60%)`;
+  ctx.shadowBlur=20+pulse*10;
+  ctx.fillText('SHARD',cx,cy-80);
+
+  ctx.font='bold 36px system-ui';
+  ctx.fillStyle=`hsl(45,100%,65%)`;
+  ctx.shadowColor='hsl(45,100%,50%)';
+  ctx.shadowBlur=15;
+  ctx.fillText('RUSH',cx,cy-38);
+
+  ctx.font='14px system-ui';
+  ctx.fillStyle='rgba(200,200,255,0.9)';
+  ctx.shadowBlur=0;
+  ctx.fillText('Become the Fracture King',cx,cy+10);
+
+  ctx.font='13px system-ui';
+  ctx.fillStyle='rgba(255,255,255,0.5)';
+  ctx.fillText('Tap Gold Hexes to Chain-Detonate',cx,cy+35);
+  ctx.fillText('Protect your crystal from Red Hexes',cx,cy+55);
+
+  // pulsing tap prompt
+  const tp=Math.sin(t*3)*0.5+0.5;
+  ctx.font=`bold 18px system-ui`;
+  ctx.globalAlpha=0.5+tp*0.5;
+  ctx.fillStyle='white';
+  ctx.shadowColor='rgba(100,200,255,0.8)';
+  ctx.shadowBlur=12;
+  ctx.fillText('TAP TO START',cx,cy+120);
+
+  if(bestScore>0){
+    ctx.globalAlpha=0.6;
+    ctx.font='13px system-ui';
+    ctx.fillStyle='hsl(45,100%,70%)';
+    ctx.shadowBlur=0;
+    ctx.fillText(`Best: ${bestScore}`,cx,cy+150);
+  }
+
+  drawCrystal(Math.abs(Math.sin(t)));
+  ctx.restore();
+}
+
+function drawGameOver(){
+  // dark overlay
+  ctx.save();
+  ctx.fillStyle='rgba(0,0,0,0.6)';
+  ctx.fillRect(0,0,W,H);
+
+  const t=Date.now()/1000;
+  ctx.textAlign='center';
+
+  ctx.font='bold 22px system-ui';
+  ctx.fillStyle='hsl(45,100%,70%)';
+  ctx.shadowColor='hsl(45,100%,50%)'; ctx.shadowBlur=12;
+  ctx.fillText('FRACTURE KING',cx,cy-80);
+
+  ctx.font='bold 52px system-ui';
+  ctx.fillStyle='white';
+  ctx.shadowColor='rgba(100,200,255,0.9)'; ctx.shadowBlur=18;
+  ctx.fillText(score,cx,cy-25);
+
+  ctx.font='14px system-ui';
+  ctx.fillStyle='rgba(200,200,255,0.7)';
+  ctx.shadowBlur=0;
+  ctx.fillText(`Best: ${bestScore}`,cx,cy+10);
+
+  const tp=Math.sin(t*2.5)*0.5+0.5;
+  ctx.globalAlpha=0.5+tp*0.5;
+  ctx.font='bold 18px system-ui';
+  ctx.fillStyle='white';
+  ctx.shadowColor='rgba(100,200,255,0.8)'; ctx.shadowBlur=10;
+  ctx.fillText('TAP TO RETRY',cx,cy+70);
+
+  ctx.restore();
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+function handleTap(){
+  if(state==='start'){
+    state='playing'; initGame(); last=performance.now();
+  } else if(state==='playing'){
+    fireBurst();
+  } else if(state==='gameover'){
+    state='playing'; initGame(); last=performance.now();
+  }
+}
+
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();handleTap();});
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code==='Enter'){e.preventDefault();handleTap();}
+});
+
+// ─── LOOP ────────────────────────────────────────────────────────────────────
+function loop(ts){
+  update(ts);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
